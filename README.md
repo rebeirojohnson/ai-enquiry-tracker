@@ -4,7 +4,7 @@ Visitors can send an enquiry with an email address, a phone number, or both. Sta
 
 ## Local setup
 
-Use `.env.example` as the template for an ignored `.env.local`. Point it at a dedicated development PostgreSQL database, not `ai-enquiry-db`. Use the database and role names confirmed independently by its administrator in the verification command. The OpenAI key is optional for local testing.
+Use `.env.example` as the template for an ignored `.env.local`. Point it at a dedicated development PostgreSQL database, not `ai-enquiry-db`. Use the database and role names confirmed independently by its administrator in the verification command. The OpenAI key is optional for local testing. The external Docker network named by `NPM_NETWORK` (default `greed_net`) must already exist; on an isolated development host, create it with `docker network create greed_net` if needed.
 
 ```sh
 docker compose --env-file .env.local build
@@ -19,9 +19,27 @@ Open `http://127.0.0.1:8080/`. In Django Admin, create a separate active staff r
 
 ## Production
 
-Use `docker compose --env-file .env -f docker-compose.yaml -f compose.production.yaml` for **every** command on the host. Set `POSTGRES_DB=ai-enquiry-db`, a dedicated PostgreSQL role with schema privileges, `sslmode=verify-full`, and the actual public hostname (plus `127.0.0.1` for liveness) and HTTPS origin. Allowlist the host's database egress IP. If the provider uses a private CA, mount its PEM read-only in `api` via an additional override and set `POSTGRES_SSLROOTCERT` to the container path. Keep the Django secret and OpenAI key in the ignored runtime environment.
+Set `POSTGRES_DB=ai-enquiry-db`, a dedicated PostgreSQL role with schema privileges, `POSTGRES_SSLMODE=verify-full`, `DJANGO_ALLOWED_HOSTS` to the public hostname plus `127.0.0.1` for liveness, `DJANGO_CSRF_TRUSTED_ORIGINS` to the public HTTPS origin, and `DJANGO_SECURE_COOKIES=true`. Allowlist the host's database egress IP. If the provider uses a private CA, mount its PEM read-only in `api` via an additional override and set `POSTGRES_SSLROOTCERT` to the container path. Keep the Django secret and OpenAI key in the ignored runtime environment.
 
-Verify the existing Nginx Proxy Manager network name and set `NPM_TRUSTED_PROXY` to NPM's stable IP on that network. Point a TLS-enabled Proxy Host at `http://ai-enquiry-tracker-web:80`, force HTTPS, and ensure NPM overwrites `X-Real-IP` and `X-Forwarded-Proto`. Do not attach `api` to the proxy network. Build, run `run --rm api python manage.py verify_database --database-name ai-enquiry-db --role <confirmed-tracker-role>`, then migrate only if it passes and the DBA confirms grants are tracker-scoped. Start with `up -d --wait` and provision a view-only reviewer as above.
+Choose the Compose invocation that matches the existing Nginx installation and use it for every command:
+
+- **Nginx runs on the host:** Use `docker compose --env-file .env -f docker-compose.yaml`. Set `NPM_TRUSTED_PROXY` to the exact peer address the `web` container sees for host-Nginx requests. To identify it, request the public `/` through Nginx before setting the variable and check the client address in `logs web` (often the Docker bridge gateway). The upstream is `http://127.0.0.1:8080`.
+- **Nginx runs in Docker:** Use `docker compose --env-file .env -f docker-compose.yaml -f compose.production.yaml`. Set `NPM_NETWORK` to the proxy's existing external Docker network if it differs from `greed_net`, and `NPM_TRUSTED_PROXY` to the proxy's stable IP on it. Route to `http://ai-enquiry-tracker-web:80`. The override removes the published port. This also works with Nginx Proxy Manager.
+
+Both app containers join the external proxy network. Use a network whose peers you trust: they can reach the API directly even though port 8000 is not published. Keep the public Nginx upstream pointed at `web` to apply the edge rate limit.
+
+For plain Nginx, add this to the public hostname's existing HTTPS server block (use the shared-network upstream instead when Nginx runs in Docker). Keep HTTP-to-HTTPS redirection at the outer Nginx. Check its configuration with `nginx -t` before reloading.
+
+```nginx
+location / {
+    proxy_pass http://127.0.0.1:8080;
+    proxy_set_header Host $host;
+    proxy_set_header X-Real-IP $remote_addr;
+    proxy_set_header X-Forwarded-Proto $scheme;
+}
+```
+
+The outer proxy must overwrite both forwarded headers rather than relaying client values. Build, run `run --rm api python manage.py verify_database --database-name ai-enquiry-db --role <confirmed-tracker-role>`, then migrate only if it passes and the DBA confirms grants are tracker-scoped. Start with `up -d --wait` and provision a view-only reviewer as above.
 
 From outside the host, verify HTTPS, both contact paths, the rate limit, a real AI draft, reviewer login, and admin styling. Enable a paid key only after the edge limit passes; configure provider spending controls. Share the repository and live URLs plus a temporary reviewer login privately. Roll back by restoring previous app images; retain the additive database migration.
 

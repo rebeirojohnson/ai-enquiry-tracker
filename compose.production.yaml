@@ -8,13 +8,3 @@ services:
     ports: !reset []
     environment:
       NPM_TRUSTED_PROXY: ${NPM_TRUSTED_PROXY:?Set the Nginx Proxy Manager IP on the shared network}
-    networks:
-      default: {}
-      proxy:
-        aliases:
-          - ai-enquiry-tracker-web
-
-networks:
-  proxy:
-    name: ${NPM_NETWORK:?Set the existing Nginx Proxy Manager network}
-    external: true

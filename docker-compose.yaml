@@ -1,7 +1,11 @@
 name: ai-enquiry-tracker
 services:
   api:
+    container_name: ai-enquiry-tracker-api
     build: ./backend
+    networks:
+      - default
+      - proxy
     environment:
       POSTGRES_DB: ${POSTGRES_DB:?POSTGRES_DB is required}
       POSTGRES_USER: ${POSTGRES_USER:?POSTGRES_USER is required}
@@ -24,13 +28,19 @@ services:
     restart: unless-stopped
 
   web:
+    container_name: ai-enquiry-tracker-web
     build: ./frontend
+    networks:
+      default: {}
+      proxy:
+        aliases:
+          - ai-enquiry-tracker-web
     depends_on:
       api:
         condition: service_healthy
     environment:
       NGINX_ENVSUBST_FILTER: '^NPM_TRUSTED_PROXY$'
-      NPM_TRUSTED_PROXY: 127.0.0.2
+      NPM_TRUSTED_PROXY: ${NPM_TRUSTED_PROXY:-127.0.0.2}
     ports:
       - '127.0.0.1:8080:80'
     healthcheck:
@@ -39,3 +49,8 @@ services:
       timeout: 5s
       retries: 3
     restart: unless-stopped
+
+networks:
+  proxy:
+    name: ${NPM_NETWORK:-greed_net}
+    external: true

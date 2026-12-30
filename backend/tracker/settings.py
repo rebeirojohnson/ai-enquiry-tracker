@@ -12,7 +12,7 @@ ALLOWED_HOSTS = csv_env('DJANGO_ALLOWED_HOSTS', 'localhost,127.0.0.1')
 CSRF_TRUSTED_ORIGINS = csv_env('DJANGO_CSRF_TRUSTED_ORIGINS')
 CSRF_COOKIE_SECURE = SESSION_COOKIE_SECURE = os.getenv('DJANGO_SECURE_COOKIES') == 'true'
 CSRF_COOKIE_HTTPONLY = True
-# API is only reachable through the web container, which overwrites this header.
+# The public upstream is the web container, which overwrites this header.
 SECURE_PROXY_SSL_HEADER = ('HTTP_X_FORWARDED_PROTO', 'https')
 OPENAI_API_KEY = os.getenv('OPENAI_API_KEY', '')
 OPENAI_MODEL = os.getenv('OPENAI_MODEL', 'gpt-4o-mini')
