@@ -1,0 +1,44 @@
+set_real_ip_from ${NPM_TRUSTED_PROXY};
+real_ip_header X-Real-IP;
+
+geo $realip_remote_addr $trusted_proxy {
+    default 0;
+    ${NPM_TRUSTED_PROXY} 1;
+}
+map "$trusted_proxy:$http_x_forwarded_proto" $request_scheme {
+    default $scheme;
+    "1:https" https;
+}
+limit_req_zone $binary_remote_addr zone=enquiries:10m rate=6r/m;
+
+server {
+    listen 80;
+    server_tokens off;
+    root /usr/share/nginx/html;
+    client_max_body_size 32k;
+
+    resolver 127.0.0.11 valid=10s ipv6=off;
+    set $backend http://api:8000;
+    proxy_set_header Host $http_host;
+    proxy_set_header X-Forwarded-Proto $request_scheme;
+    proxy_set_header X-Forwarded-For $remote_addr;
+
+    location = /healthz {
+        access_log off;
+        return 200 'ok';
+    }
+    location = /api/enquiries/ {
+        limit_req zone=enquiries burst=4 nodelay;
+        limit_req_status 429;
+        proxy_pass $backend;
+    }
+    location ~ ^/(api|admin|django-static)/ {
+        proxy_pass $backend;
+    }
+    location = /admin {
+        return 308 /admin/;
+    }
+    location / {
+        try_files $uri $uri/ =404;
+    }
+}

@@ -151,6 +151,8 @@ activemq-data/
 
 # Environments
 .env
+.env.*
+!.env.example
 .envrc
 .venv
 env/
@@ -221,3 +223,10 @@ __marimo__/
 
 # Streamlit
 .streamlit/secrets.toml
+
+# Frontend, generated assets, and local assessment metadata
+node_modules/
+*.tsbuildinfo
+staticfiles/
+/.kilo/
+/Full Stack Developer technical task.pdf

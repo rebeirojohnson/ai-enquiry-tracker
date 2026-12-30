@@ -1,0 +1,20 @@
+services:
+  api:
+    environment:
+      DJANGO_ALLOWED_HOSTS: ${DJANGO_ALLOWED_HOSTS:?Set the public hostname}
+      DJANGO_CSRF_TRUSTED_ORIGINS: ${DJANGO_CSRF_TRUSTED_ORIGINS:?Set the public HTTPS origin}
+      DJANGO_SECURE_COOKIES: 'true'
+  web:
+    ports: !reset []
+    environment:
+      NPM_TRUSTED_PROXY: ${NPM_TRUSTED_PROXY:?Set the Nginx Proxy Manager IP on the shared network}
+    networks:
+      default: {}
+      proxy:
+        aliases:
+          - ai-enquiry-tracker-web
+
+networks:
+  proxy:
+    name: ${NPM_NETWORK:?Set the existing Nginx Proxy Manager network}
+    external: true
