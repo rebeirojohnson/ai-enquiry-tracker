@@ -52,7 +52,7 @@ services:
       NGINX_ENVSUBST_FILTER: '^NPM_TRUSTED_PROXY$'
       NPM_TRUSTED_PROXY: ${NPM_TRUSTED_PROXY:-127.0.0.2}
     ports:
-      - '127.0.0.1:8080:80'
+      - '7776:80'
     healthcheck:
       test: [CMD, wget, --quiet, --spider, 'http://127.0.0.1/healthz']
       interval: 10s
