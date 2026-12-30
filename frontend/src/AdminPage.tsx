@@ -43,8 +43,15 @@ export function AdminPage() {
 
   useEffect(() => {
     const controller = new AbortController();
+    let poll: number | undefined;
     const query = new URLSearchParams({ status, intent, page: String(page) });
-    async function loadInbox() {
+    function scheduleRefresh() {
+      poll = window.setTimeout(() => {
+        if (document.hidden) scheduleRefresh();
+        else void loadInbox(true);
+      }, 5000);
+    }
+    async function loadInbox(background = false) {
       try {
         const response = await fetch(`/api/admin/enquiries/?${query}`, { cache: 'no-store', signal: controller.signal });
         if (response.status === 401 || response.status === 403) {
@@ -59,15 +66,23 @@ export function AdminPage() {
         if (controller.signal.aborted) return;
         setInbox(data);
         setScreen('inbox');
+        scheduleRefresh();
       } catch {
         if (controller.signal.aborted) return;
+        if (background) {
+          scheduleRefresh();
+          return;
+        }
         setInbox(null);
         setScreen('unavailable');
         setNotice('Could not load the inbox. Try again.');
       }
     }
     void loadInbox();
-    return () => controller.abort();
+    return () => {
+      controller.abort();
+      window.clearTimeout(poll);
+    };
   }, [status, intent, page, refresh]);
 
   async function signIn(event: FormEvent<HTMLFormElement>) {
@@ -175,7 +190,7 @@ export function AdminPage() {
                   <dt>Email</dt><dd>{row.email ?? 'Not available'}</dd>
                   <dt>Phone</dt><dd>{row.phone ?? 'Not available'}</dd>
                   <dt>Message</dt><dd>{row.message}</dd>
-                  <dt>Suggested reply</dt><dd>{row.draft ?? 'Not available'}</dd>
+                  <dt>Suggested reply</dt><dd>{row.draft ?? (row.ai_status === 'pending' ? 'Waiting for a draft...' : 'Not available')}</dd>
                 </dl>
               </div>
             </details>

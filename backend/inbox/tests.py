@@ -1,3 +1,4 @@
+from datetime import timedelta
 from types import SimpleNamespace
 from unittest.mock import patch
 
@@ -6,8 +7,10 @@ from django.contrib.auth import get_user_model
 from django.contrib.auth.models import Permission
 from django.db import DatabaseError, IntegrityError, connection
 from django.test import Client, TestCase, TransactionTestCase, override_settings
+from django.utils import timezone
 from openai import APITimeoutError
 
+from .ai import MAX_ATTEMPTS, process_next
 from .models import Enquiry
 
 
@@ -45,6 +48,10 @@ class SubmissionTests(TransactionTestCase):
         self.assertEqual(response.json(), {'received': True})
         row = Enquiry.objects.get()
         self.assertEqual((row.name, row.email, row.phone), ('Taylor', 'taylor@example.com', None))
+        self.assertEqual((row.ai_status, row.intent, row.draft), ('pending', None, None))
+        self.openai.assert_not_called()
+        self.assertTrue(process_next())
+        row.refresh_from_db()
         self.assertEqual((row.ai_status, row.intent, row.draft), ('ready', 'booking', 'Thanks. What dates work for you?'))
         self.openai.assert_called_once_with(api_key='fake-key', timeout=6.0, max_retries=0)
 
@@ -84,26 +91,51 @@ class SubmissionTests(TransactionTestCase):
             with self.subTest(output=output), self.assertLogs('inbox.ai', 'WARNING'):
                 self.generate.return_value.output_text = output
                 self.assertEqual(self.submit(email='taylor@example.com').status_code, 201)
+                self.assertTrue(process_next())
                 row = Enquiry.objects.first()
                 self.assertEqual((row.ai_status, row.intent, row.draft), ('failed', None, None))
 
-    def test_provider_timeout_keeps_row(self):
+    def test_provider_timeouts_retry_then_fail(self):
         self.generate.side_effect = APITimeoutError(request=httpx.Request('POST', 'https://example.invalid'))
-        with self.assertLogs('inbox.ai', 'WARNING'):
-            self.assertEqual(self.submit(email='taylor@example.com').status_code, 201)
-        self.assertEqual(Enquiry.objects.get().ai_status, 'failed')
+        self.assertEqual(self.submit(email='taylor@example.com').status_code, 201)
+        for attempt in range(1, MAX_ATTEMPTS + 1):
+            with self.assertLogs('inbox.ai', 'WARNING'):
+                self.assertTrue(process_next())
+            row = Enquiry.objects.get()
+            self.assertEqual(row.ai_attempts, attempt)
+            self.assertEqual(row.ai_status, 'pending' if attempt < MAX_ATTEMPTS else 'failed')
+            self.assertFalse(process_next())
+            Enquiry.objects.filter(pk=row.pk).update(ai_available_at=timezone.now() - timedelta(seconds=1))
+        self.assertEqual(self.generate.call_count, MAX_ATTEMPTS)
 
     @override_settings(OPENAI_API_KEY='')
     def test_missing_key_keeps_row(self):
-        with self.assertLogs('inbox.ai', 'WARNING'):
-            self.assertEqual(self.submit(email='taylor@example.com').status_code, 201)
-        self.assertEqual(Enquiry.objects.get().ai_status, 'failed')
+        self.assertEqual(self.submit(email='taylor@example.com').status_code, 201)
+        self.assertEqual(Enquiry.objects.get().ai_status, 'pending')
         self.openai.assert_not_called()
 
-    def test_update_failure_keeps_pending_row(self):
-        with patch('inbox.ai.Enquiry.objects.filter', side_effect=DatabaseError), self.assertLogs('inbox.ai', 'ERROR'):
-            self.assertEqual(self.submit(email='taylor@example.com').status_code, 201)
-        self.assertEqual(Enquiry.objects.get().ai_status, 'pending')
+    def test_expired_claim_is_recovered_without_overwriting_newer_result(self):
+        self.assertEqual(self.submit(email='taylor@example.com').status_code, 201)
+
+        def reclaim(**kwargs):
+            self.assertFalse(process_next())
+            Enquiry.objects.update(ai_available_at=timezone.now() - timedelta(seconds=1))
+            self.generate.side_effect = None
+            self.assertTrue(process_next())
+            return SimpleNamespace(status='completed', output_text='{"intent":"other","draft":"Stale attempt"}')
+
+        self.generate.side_effect = reclaim
+        self.assertTrue(process_next())
+        row = Enquiry.objects.get()
+        self.assertEqual((row.ai_attempts, row.ai_status, row.intent), (2, 'ready', 'booking'))
+
+    def test_expired_final_claim_is_marked_failed(self):
+        self.assertEqual(self.submit(email='taylor@example.com').status_code, 201)
+        Enquiry.objects.update(ai_attempts=MAX_ATTEMPTS, ai_available_at=timezone.now() - timedelta(seconds=1))
+        with self.assertLogs('inbox.ai', 'WARNING'):
+            self.assertTrue(process_next())
+        self.assertEqual(Enquiry.objects.get().ai_status, 'failed')
+        self.openai.assert_not_called()
 
     def test_save_failure_does_not_call_provider(self):
         with patch('inbox.views.Enquiry.objects.create', side_effect=DatabaseError), self.assertLogs('inbox.views', 'ERROR'):

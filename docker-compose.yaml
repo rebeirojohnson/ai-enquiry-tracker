@@ -2,17 +2,18 @@ name: ai-enquiry-tracker
 services:
   api:
     container_name: ai-enquiry-tracker-api
+    image: ai-enquiry-tracker-api
     build: ./backend
     networks:
       - default
       - proxy
-    environment:
+    environment: &api_environment
       POSTGRES_DB: ${POSTGRES_DB:?POSTGRES_DB is required}
       POSTGRES_USER: ${POSTGRES_USER:?POSTGRES_USER is required}
       POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?POSTGRES_PASSWORD is required}
       POSTGRES_HOST: ${POSTGRES_HOST:?POSTGRES_HOST is required}
       POSTGRES_PORT: ${POSTGRES_PORT:-5432}
-      POSTGRES_SSLMODE: ${POSTGRES_SSLMODE:-verify-full}
+      POSTGRES_SSLMODE: ${POSTGRES_SSLMODE:-disable}
       POSTGRES_SSLROOTCERT: ${POSTGRES_SSLROOTCERT:-system}
       DJANGO_SECRET_KEY: ${DJANGO_SECRET_KEY:?DJANGO_SECRET_KEY is required}
       DJANGO_ALLOWED_HOSTS: ${DJANGO_ALLOWED_HOSTS:-localhost,127.0.0.1}
@@ -25,6 +26,15 @@ services:
       interval: 10s
       timeout: 5s
       retries: 6
+    restart: unless-stopped
+
+  worker:
+    image: ai-enquiry-tracker-api
+    command: [python, manage.py, process_drafts]
+    environment: *api_environment
+    depends_on:
+      api:
+        condition: service_healthy
     restart: unless-stopped
 
   web:

@@ -10,7 +10,6 @@ from django.middleware.csrf import get_token
 from django.views.decorators.cache import never_cache
 from django.views.decorators.http import require_GET, require_POST
 
-from .ai import enrich
 from .forms import EnquiryForm
 from .models import Enquiry
 
@@ -130,7 +129,7 @@ def submit(request):
     values = form.cleaned_data
     try:
         with transaction.atomic(durable=True):
-            enquiry = Enquiry.objects.create(
+            Enquiry.objects.create(
                 name=values['name'], email=values['email'] or None,
                 phone=values['phone'] or None, message=values['message'],
             )
@@ -138,5 +137,4 @@ def submit(request):
         logger.error('Could not save an enquiry')
         return JsonResponse({'error': 'Could not save your enquiry. Please try again.'}, status=503)
 
-    enrich(enquiry)
     return JsonResponse({'received': True}, status=201)
