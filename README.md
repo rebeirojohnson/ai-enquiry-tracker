@@ -15,7 +15,18 @@ docker compose --env-file .env.local run --rm api python manage.py createsuperus
 docker compose --env-file .env.local run --rm api python manage.py test --settings=tracker.test_settings
 ```
 
-Open `http://127.0.0.1:8080/`. In Django Admin, create a separate active staff reviewer with only `inbox | enquiry | Can view enquiry`; leave superuser status off and assign no groups or other permissions. Tests use in-memory SQLite and mock OpenAI; they do not connect to the configured database.
+Open `http://127.0.0.1:8080/` for the public form and `http://127.0.0.1:8080/admin/` for the staff inbox. Existing reviewer accounts still work. For a new view-only reviewer, open `docker compose --env-file .env.local run --rm api python manage.py shell` and run:
+
+```python
+from getpass import getpass
+from django.contrib.auth import get_user_model
+from django.contrib.auth.models import Permission
+
+reviewer = get_user_model().objects.create_user(input('Reviewer username: '), password=getpass(), is_staff=True)
+reviewer.user_permissions.add(Permission.objects.get(content_type__app_label='inbox', codename='view_enquiry'))
+```
+
+The `createsuperuser` command above is optional for local testing. Use a view-only account for normal review. Tests use in-memory SQLite and mock OpenAI; they do not connect to the configured database.
 
 ## Production
 
@@ -45,6 +56,6 @@ From outside the host, verify HTTPS, both contact paths, the rate limit, a real 
 
 ## Design and status
 
-Nginx serves React/Vite and proxies same-origin requests to Django/Gunicorn. WhiteNoise serves admin assets. PostgreSQL stores the contact, message, timestamp, AI status, intent and draft. The API commits before sending only the message to OpenAI. A short synchronous AI call avoids a queue but adds receipt latency. AI failure leaves the saved row `failed`; an interrupted process or failed AI update can leave it `pending`. There is no recovery worker. Follow-ups: durable retries, stronger spam controls, and a retention policy.
+Nginx serves both React pages and proxies only `/api/` to Django/Gunicorn. The staff inbox uses Django sessions and server-side permissions; its API is read-only, and sign-in attempts are rate-limited at the proxy. PostgreSQL stores the contact, message, timestamp, AI status, intent and draft. The API commits before sending only the message to OpenAI. A short synchronous AI call avoids a queue but adds receipt latency. AI failure leaves the saved row `failed`; an interrupted process or failed AI update can leave it `pending`. There is no recovery worker. Follow-ups: durable retries, stronger spam controls, and a retention policy.
 
 Local Docker smoke checks passed with disposable PostgreSQL and no paid key; 12 backend tests passed with mocked AI. Live hosting, production database verification, and real AI smoke testing are pending. The AI-assisted implementation initially omitted the Vite client types and expected throttling one request too early; adding `vite/client` and testing the sixth immediate request fixed those checks. Implementation and local verification took roughly 13 minutes of elapsed session time; this excludes planning and deployment.

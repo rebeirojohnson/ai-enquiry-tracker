@@ -1,6 +1,5 @@
-from .build_settings import *
+from .common import *
 
+SECRET_KEY = 'not-a-runtime-secret'
 DATABASES = {'default': {'ENGINE': 'django.db.backends.sqlite3', 'NAME': ':memory:'}}
 PASSWORD_HASHERS = ['django.contrib.auth.hashers.MD5PasswordHasher']
-STORAGES = {**STORAGES, 'staticfiles': {'BACKEND': 'django.contrib.staticfiles.storage.StaticFilesStorage'}}
-MIDDLEWARE = [item for item in MIDDLEWARE if not item.startswith('whitenoise.')]

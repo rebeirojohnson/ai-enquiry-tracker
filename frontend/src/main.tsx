@@ -1,5 +1,6 @@
 import { useState, type FormEvent } from 'react';
 import { createRoot } from 'react-dom/client';
+import { AdminPage } from './AdminPage';
 import './style.css';
 
 const fields = [
@@ -108,4 +109,6 @@ function EnquiryForm() {
   );
 }
 
-createRoot(document.getElementById('root')!).render(<EnquiryForm />);
+const isAdmin = /^\/admin\/?$/.test(window.location.pathname);
+if (isAdmin) document.title = 'Staff inbox | Enquiry tracker';
+createRoot(document.getElementById('root')!).render(isAdmin ? <AdminPage /> : <EnquiryForm />);

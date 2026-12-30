@@ -10,6 +10,7 @@ map "$trusted_proxy:$http_x_forwarded_proto" $request_scheme {
     "1:https" https;
 }
 limit_req_zone $binary_remote_addr zone=enquiries:10m rate=6r/m;
+limit_req_zone $binary_remote_addr zone=staff_login:10m rate=10r/m;
 
 server {
     listen 80;
@@ -32,11 +33,19 @@ server {
         limit_req_status 429;
         proxy_pass $backend;
     }
-    location ~ ^/(api|admin|django-static)/ {
+    location = /api/admin/login/ {
+        limit_req zone=staff_login burst=5 nodelay;
+        limit_req_status 429;
+        proxy_pass $backend;
+    }
+    location /api/ {
         proxy_pass $backend;
     }
     location = /admin {
         return 308 /admin/;
+    }
+    location = /admin/ {
+        try_files /index.html =404;
     }
     location / {
         try_files $uri $uri/ =404;

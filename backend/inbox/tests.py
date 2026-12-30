@@ -111,23 +111,87 @@ class SubmissionTests(TransactionTestCase):
         self.openai.assert_not_called()
 
 
-class AdminTests(TestCase):
-    def test_anonymous_and_unprivileged_staff_cannot_read(self):
-        url = '/admin/inbox/enquiry/'
-        self.assertRedirects(self.client.get(url), f'/admin/login/?next={url}')
-        self.client.force_login(get_user_model().objects.create_user('staff', is_staff=True))
-        self.assertEqual(self.client.get(url).status_code, 403)
+class AdminApiTests(TestCase):
+    login_url = '/api/admin/login/'
+    logout_url = '/api/admin/logout/'
+    inbox_url = '/api/admin/enquiries/'
+    credentials = {'username': 'reviewer', 'password': 'example-password'}
 
-    def test_reviewer_can_read_newest_first_but_cannot_write(self):
+    def setUp(self):
+        self.client = Client(enforce_csrf_checks=True)
+        self.permission = Permission.objects.get(content_type__app_label='inbox', codename='view_enquiry')
+
+    def csrf_headers(self):
+        return {'X-CSRFToken': self.client.get('/api/csrf/').json()['csrfToken']}
+
+    def sign_in(self, headers):
+        return self.client.post(self.login_url, self.credentials, content_type='application/json', headers=headers)
+
+    def test_django_no_longer_serves_admin_pages(self):
+        for url in ('/admin/', '/admin/login/', '/django-static/admin/css/base.css'):
+            self.assertEqual(self.client.get(url).status_code, 404)
+
+    def test_anonymous_and_unprivileged_accounts_cannot_read(self):
+        response = self.client.get(self.inbox_url)
+        self.assertEqual(response.status_code, 401)
+        self.assertIn('no-store', response.headers['Cache-Control'])
+        user = get_user_model().objects.create_user(**self.credentials, is_staff=True)
+        self.assertEqual(self.sign_in(self.csrf_headers()).status_code, 401)
+        self.client.force_login(user)
+        self.assertEqual(self.client.get(self.inbox_url).status_code, 403)
+        user.user_permissions.add(self.permission)
+        user.is_staff = False
+        user.save(update_fields=['is_staff'])
+        self.assertEqual(self.client.get(self.inbox_url).status_code, 403)
+        self.assertEqual(self.sign_in(self.csrf_headers()).status_code, 401)
+        user.is_staff, user.is_active = True, False
+        user.save(update_fields=['is_staff', 'is_active'])
+        self.assertEqual(self.sign_in(self.csrf_headers()).status_code, 401)
+
+    def test_reviewer_session_requires_csrf_and_ends_at_logout(self):
+        reviewer = get_user_model().objects.create_user(**self.credentials, is_staff=True)
+        reviewer.user_permissions.add(self.permission)
+        self.assertEqual(self.sign_in({}).status_code, 403)
+        headers = self.csrf_headers()
+        self.assertEqual(self.sign_in({**headers, 'Origin': 'https://other.example'}).status_code, 403)
+        response = self.sign_in(headers)
+        self.assertEqual(response.json(), {'signedIn': True})
+        self.assertIn('no-store', response.headers['Cache-Control'])
+        self.assertEqual(self.client.get(self.inbox_url).status_code, 200)
+        self.assertEqual(self.client.post(self.logout_url, headers=headers).status_code, 403)
+        self.assertEqual(self.client.post(self.logout_url, headers=self.csrf_headers()).json(), {'signedIn': False})
+        self.assertEqual(self.client.get(self.inbox_url).status_code, 401)
+
+    def test_reviewer_can_read_newest_first_and_filter_but_cannot_write(self):
         older = Enquiry.objects.create(name='Older', email='a@example.com', message='First')
-        newer = Enquiry.objects.create(name='Newer', email='b@example.com', message='Second')
+        newer = Enquiry.objects.create(name='Newer', phone='+15551234567', message='Second',
+                                       ai_status='ready', intent='booking', draft='Thanks!')
         Enquiry.objects.filter(pk=newer.pk).update(created_at=older.created_at)
-        reviewer = get_user_model().objects.create_user('reviewer', is_staff=True)
-        reviewer.user_permissions.add(Permission.objects.get(content_type__app_label='inbox', codename='view_enquiry'))
+        reviewer = get_user_model().objects.create_user(**self.credentials, is_staff=True)
+        reviewer.user_permissions.add(self.permission)
         self.client.force_login(reviewer)
-        url = '/admin/inbox/enquiry/'
-        self.assertEqual(list(self.client.get(url).context['cl'].result_list), [newer, older])
-        self.assertContains(self.client.get(f'{url}{older.pk}/change/'), 'Not available')
-        self.assertEqual(self.client.post(f'{url}{older.pk}/change/', {'name': 'Edited'}).status_code, 403)
-        self.assertEqual(self.client.get(f'{url}add/').status_code, 403)
-        self.assertEqual(self.client.post(f'{url}{older.pk}/delete/', {'post': 'yes'}).status_code, 403)
+        response = self.client.get(self.inbox_url)
+        self.assertIn('no-store', response.headers['Cache-Control'])
+        rows = response.json()['enquiries']
+        self.assertEqual([row['id'] for row in rows], [newer.pk, older.pk])
+        self.assertEqual((rows[0]['phone'], rows[0]['message'], rows[0]['draft']), (newer.phone, 'Second', 'Thanks!'))
+        for filters in ({'status': 'ready'}, {'intent': 'booking'}, {'status': 'ready', 'intent': 'booking'}):
+            self.assertEqual(self.client.get(self.inbox_url, filters).json()['enquiries'], rows[:1])
+        self.assertEqual(self.client.get(self.inbox_url, {'status': 'pending', 'intent': 'booking'}).json()['enquiries'], [])
+        self.assertEqual(self.client.get(self.inbox_url, {'intent': 'unknown'}).status_code, 400)
+        headers = self.csrf_headers()
+        for method in (self.client.post, self.client.patch, self.client.delete):
+            self.assertEqual(method(self.inbox_url, headers=headers).status_code, 405)
+
+    def test_inbox_is_paginated(self):
+        reviewer = get_user_model().objects.create_user(**self.credentials, is_staff=True)
+        reviewer.user_permissions.add(self.permission)
+        self.client.force_login(reviewer)
+        Enquiry.objects.bulk_create([
+            Enquiry(name=f'Enquiry {index}', email='a@example.com', message='Message') for index in range(26)
+        ])
+        first = self.client.get(self.inbox_url).json()
+        second = self.client.get(self.inbox_url, {'page': 2}).json()
+        self.assertEqual((first['page'], first['pages'], len(first['enquiries'])), (1, 2, 25))
+        self.assertEqual((second['page'], second['pages'], len(second['enquiries'])), (2, 2, 1))
+        self.assertEqual(second['enquiries'][0]['name'], 'Enquiry 0')
