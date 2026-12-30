@@ -37,3 +37,32 @@ class Enquiry(models.Model):
 
     def __str__(self):
         return f'Enquiry #{self.pk}'
+
+
+class AICallLog(models.Model):
+    class Status(models.TextChoices):
+        STARTED = 'started', 'Started'
+        COMPLETED = 'completed', 'Completed'
+        FAILED = 'failed', 'Failed'
+
+    enquiry = models.ForeignKey(Enquiry, on_delete=models.CASCADE, related_name='ai_calls')
+    attempt = models.PositiveSmallIntegerField()
+    model_name = models.CharField(max_length=255)
+    response_model = models.CharField(max_length=255, blank=True)
+    status = models.CharField(max_length=9, choices=Status.choices, default=Status.STARTED)
+    started_at = models.DateTimeField(auto_now_add=True)
+    duration_ms = models.PositiveIntegerField(null=True)
+    input_text = models.TextField()
+    output_text = models.TextField(blank=True)
+    input_tokens = models.PositiveIntegerField(null=True)
+    output_tokens = models.PositiveIntegerField(null=True)
+    total_tokens = models.PositiveIntegerField(null=True)
+    reasoning_tokens = models.PositiveIntegerField(null=True)
+    request_id = models.CharField(max_length=255, blank=True)
+    response_id = models.CharField(max_length=255, blank=True)
+    error_type = models.CharField(max_length=100, blank=True)
+    metadata = models.JSONField(default=dict, blank=True)
+
+    class Meta:
+        ordering = ['-started_at', '-id']
+        constraints = [models.UniqueConstraint(fields=['enquiry', 'attempt'], name='unique_enquiry_ai_call_attempt')]

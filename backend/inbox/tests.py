@@ -1,3 +1,4 @@
+import json
 from datetime import timedelta
 from types import SimpleNamespace
 from unittest.mock import patch
@@ -8,10 +9,11 @@ from django.contrib.auth.models import Permission
 from django.db import DatabaseError, IntegrityError, connection
 from django.test import Client, TestCase, TransactionTestCase, override_settings
 from django.utils import timezone
+from faker import Faker
 from openai import APITimeoutError
 
 from .ai import MAX_ATTEMPTS, process_next
-from .models import Enquiry
+from .models import AICallLog, Enquiry
 
 
 @override_settings(OPENAI_API_KEY='fake-key')
@@ -61,6 +63,64 @@ class SubmissionTests(TransactionTestCase):
         self.assertIsNone(row.email)
         self.assertEqual(row.phone, '+1 (555) 123-4567')
 
+    def test_dummy_sky_enquiry_with_fake_email_and_phone(self):
+        fake = Faker('en_US')
+        fake.seed_instance(42)
+        name = fake.name()
+        email = fake.bothify('enquiry-####-????') + '@example.com'
+        phone = fake.numerify('+1 202-555-01##')
+        message = 'What is the colour of the sky?'
+        draft = 'The sky usually looks blue on a clear day.'
+        self.generate.return_value = SimpleNamespace(
+            status='completed', output_text=json.dumps({'intent': 'other', 'draft': draft}),
+        )
+
+        response = self.submit(name=name, email=email, phone=phone, message=message)
+        self.assertEqual(response.status_code, 201, response.content)
+        self.assertEqual(response.json(), {'received': True})
+        row = Enquiry.objects.get()
+        self.assertEqual((row.name, row.email, row.phone, row.message), (name, email, phone, message))
+        self.assertEqual((row.ai_status, row.draft), ('pending', None))
+        self.openai.assert_not_called()
+
+        self.assertTrue(process_next())
+        row.refresh_from_db()
+        self.assertEqual((row.ai_status, row.intent, row.draft), ('ready', 'other', draft))
+        self.generate.assert_called_once()
+        self.assertEqual(self.generate.call_args.kwargs['input'], message)
+
+    @override_settings(OPENAI_MODEL='gpt-6-luna')
+    def test_worker_logs_usage_and_public_summary_but_not_private_reasoning(self):
+        self.generate.return_value._request_id = 'req_test'
+        self.generate.return_value.id = 'resp_test'
+        self.generate.return_value.model = 'gpt-6-luna-test-snapshot'
+        self.generate.return_value.usage = SimpleNamespace(
+            input_tokens=20, output_tokens=30, total_tokens=50,
+            input_tokens_details=SimpleNamespace(cached_tokens=4),
+            output_tokens_details=SimpleNamespace(reasoning_tokens=8),
+        )
+        self.generate.return_value.output = [SimpleNamespace(
+            type='reasoning', summary=[SimpleNamespace(type='summary_text', text='Classified the enquiry.')],
+            content='private reasoning', encrypted_content='encrypted reasoning',
+        )]
+
+        self.assertEqual(self.submit(email='taylor@example.com').status_code, 201)
+        self.assertFalse(AICallLog.objects.exists())
+        self.assertTrue(process_next())
+        call = Enquiry.objects.get().ai_calls.get()
+        self.assertEqual((call.attempt, call.status, call.model_name, call.response_model),
+                         (1, 'completed', 'gpt-6-luna', 'gpt-6-luna-test-snapshot'))
+        self.assertEqual((call.request_id, call.response_id), ('req_test', 'resp_test'))
+        self.assertEqual((call.input_tokens, call.output_tokens, call.total_tokens, call.reasoning_tokens),
+                         (20, 30, 50, 8))
+        self.assertEqual(call.metadata['cached_input_tokens'], 4)
+        self.assertEqual(call.metadata['reasoning_summaries'], ['Classified the enquiry.'])
+        self.assertNotIn('private reasoning', json.dumps(call.metadata))
+        self.assertNotIn('encrypted reasoning', json.dumps(call.metadata))
+        self.assertEqual(call.input_text, 'Can I book?')
+        self.assertEqual(call.output_text, self.generate.return_value.output_text)
+        self.assertIsNotNone(call.duration_ms)
+
     def test_invalid_or_missing_contact_and_fields(self):
         for fields, field in [({}, 'email'), ({'email': 'bad'}, 'email'), ({'phone': '123'}, 'phone'),
                               ({'email': 'a@b.com', 'message': 'x' * 4001}, 'message'),
@@ -107,6 +167,10 @@ class SubmissionTests(TransactionTestCase):
             self.assertFalse(process_next())
             Enquiry.objects.filter(pk=row.pk).update(ai_available_at=timezone.now() - timedelta(seconds=1))
         self.assertEqual(self.generate.call_count, MAX_ATTEMPTS)
+        calls = list(AICallLog.objects.order_by('attempt'))
+        self.assertEqual([call.attempt for call in calls], list(range(1, MAX_ATTEMPTS + 1)))
+        for call in calls:
+            self.assertEqual((call.status, call.error_type, call.total_tokens), ('failed', 'APITimeoutError', None))
 
     @override_settings(OPENAI_API_KEY='')
     def test_missing_key_keeps_row(self):
