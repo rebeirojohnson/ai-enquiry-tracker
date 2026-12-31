@@ -29,6 +29,6 @@ Open [the enquiry form](http://127.0.0.1:8080/) or [the staff inbox](http://127.
 
 **AI tooling correction:** The initial AI-assisted code omitted `vite/client` types and expected the enquiry rate limit to trigger one request too early. Adding the Vite types and checking the sixth immediate request fixed those checks.
 
-**Deployment:** A public HTTPS URL and reviewer login have not been verified. For deployment, use a TLS-enabled PostgreSQL endpoint (`POSTGRES_SSLMODE=verify-full`), set Django's public host and trusted HTTPS origin, enable secure cookies, and apply migrations before starting the updated worker. Point the HTTPS proxy at `web`, not `api`, to preserve rate limiting. Use `compose.production.yaml` with the base Compose file when the reverse proxy runs on the shared Docker network.
+**Live deployment:** The [enquiry form](https://enquiry.greedandfear.in/) and [staff inbox](https://enquiry.greedandfear.in/admin/) have been tested and verified. Reviewer credentials are shared privately.
 
-**Time spent:** Total time was not recorded in the repository. Add the actual estimate before submission.
+**Time spent:** Approximately 4 hours.
