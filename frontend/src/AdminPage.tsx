@@ -14,8 +14,79 @@ type Enquiry = {
   ai_status: keyof typeof statuses;
   intent: keyof typeof intents | null;
   draft: string | null;
+  verified_draft: string | null;
+  replied: boolean;
 };
-type Inbox = { enquiries: Enquiry[]; page: number; pages: number };
+type Inbox = { enquiries: Enquiry[]; page: number; pages: number; canEditReply: boolean };
+type ReplyUpdate = { replied: boolean } | { verified_draft: string };
+
+function whatsappNumber(phone: string) {
+  const compact = phone.trim().replace(/[\s().-]/g, '');
+  return /^\+[1-9]\d{6,14}$/.test(compact) ? compact.slice(1) : null;
+}
+
+function ReplyActions({ enquiry, canEdit, saving, onUpdate }: {
+  enquiry: Enquiry;
+  canEdit: boolean;
+  saving: boolean;
+  onUpdate: (update: ReplyUpdate) => Promise<boolean>;
+}) {
+  const { id, email, phone, draft, verified_draft, replied } = enquiry;
+  const [editedPhone, setEditedPhone] = useState<string>();
+  const [editedDraft, setEditedDraft] = useState<string>();
+  const reply = editedDraft ?? verified_draft ?? draft ?? '';
+  const verified = Boolean(verified_draft && reply.trim() === verified_draft);
+  const number = phone ? whatsappNumber(editedPhone ?? phone) : null;
+  const at = email?.lastIndexOf('@') ?? -1;
+  const emailLink = verified && email && at > 0
+    ? `mailto:${encodeURIComponent(email.slice(0, at))}@${encodeURIComponent(email.slice(at + 1))}`
+      + `?subject=${encodeURIComponent('Re: Your enquiry')}&body=${encodeURIComponent(reply.trim().replace(/\r\n|\r|\n/g, '\r\n'))}`
+    : null;
+
+  return (
+    <div className="admin-reply">
+      {canEdit ? (
+        <div className="admin-reply-draft">
+          <label htmlFor={`reply-draft-${id}`}>Reply draft</label>
+          <textarea id={`reply-draft-${id}`} value={reply} maxLength={2000} rows={4} disabled={saving}
+            onChange={(event) => setEditedDraft(event.target.value)} />
+          <div className="admin-reply-actions">
+            <button type="button" disabled={saving || !reply.trim() || verified} onClick={async () => {
+              if (await onUpdate({ verified_draft: reply.trim() })) setEditedDraft(undefined);
+            }}>Verify draft</button>
+            <span className="hint">{verified ? 'Draft verified.' : 'Review and verify this text to unlock reply actions.'}</span>
+          </div>
+        </div>
+      ) : verified_draft ? (
+        <dl className="admin-reply-draft"><dt>Verified reply</dt><dd>{verified_draft}</dd></dl>
+      ) : (
+        <p className="hint">Reply actions are available after an authorized staff member verifies a draft.</p>
+      )}
+      {verified && phone && !whatsappNumber(phone) && (
+        <div className="admin-reply-phone">
+          <label htmlFor={`whatsapp-phone-${id}`}>WhatsApp number with country code</label>
+          <input id={`whatsapp-phone-${id}`} type="tel" autoComplete="off" maxLength={30}
+            value={editedPhone ?? phone} onChange={(event) => setEditedPhone(event.target.value)}
+            aria-describedby={`whatsapp-hint-${id}`} />
+          <p id={`whatsapp-hint-${id}`} className="hint">Use international format, starting with +. This does not change the saved number.</p>
+        </div>
+      )}
+      <div className="admin-reply-actions">
+        {emailLink && <a href={emailLink}>Reply by email</a>}
+        {verified && number && (
+          <a href={`https://wa.me/${number}?text=${encodeURIComponent(reply.trim())}`}
+            target="_blank" rel="noopener noreferrer">Reply on WhatsApp (new tab)</a>
+        )}
+      </div>
+      {verified && (emailLink || number) && <p className="hint">Send your reply in your email app or WhatsApp, then mark it as replied here.</p>}
+      <label className="admin-replied-check">
+        <input type="checkbox" checked={replied} disabled={!canEdit || saving}
+          onChange={(event) => { void onUpdate({ replied: event.target.checked }); }} />
+        Mark as replied
+      </label>
+    </div>
+  );
+}
 
 async function changeSession(action: 'login' | 'logout', credentials?: { username: string; password: string }) {
   const csrf = await fetch('/api/csrf/', { cache: 'no-store' });
@@ -36,15 +107,17 @@ export function AdminPage() {
   const [inbox, setInbox] = useState<Inbox | null>(null);
   const [status, setStatus] = useState('');
   const [intent, setIntent] = useState('');
+  const [repliedFilter, setRepliedFilter] = useState('');
   const [page, setPage] = useState(1);
   const [refresh, setRefresh] = useState(0);
   const [pending, setPending] = useState(false);
   const [notice, setNotice] = useState('');
+  const [savingReply, setSavingReply] = useState(false);
 
   useEffect(() => {
     const controller = new AbortController();
     let poll: number | undefined;
-    const query = new URLSearchParams({ status, intent, page: String(page) });
+    const query = new URLSearchParams({ status, intent, replied: repliedFilter, page: String(page) });
     function scheduleRefresh() {
       poll = window.setTimeout(() => {
         if (document.hidden) scheduleRefresh();
@@ -83,7 +156,35 @@ export function AdminPage() {
       controller.abort();
       window.clearTimeout(poll);
     };
-  }, [status, intent, page, refresh]);
+  }, [status, intent, repliedFilter, page, refresh]);
+
+  async function updateReply(id: number, update: ReplyUpdate) {
+    if (savingReply || !inbox?.canEditReply) return false;
+    setSavingReply(true);
+    setNotice('');
+    try {
+      const csrf = await fetch('/api/csrf/', { cache: 'no-store' });
+      if (!csrf.ok) throw new Error();
+      const { csrfToken } = await csrf.json();
+      const response = await fetch(`/api/admin/enquiries/${id}/reply/`, {
+        method: 'PATCH',
+        headers: { 'Content-Type': 'application/json', 'X-CSRFToken': csrfToken },
+        body: JSON.stringify(update),
+      });
+      if (!response.ok) throw new Error();
+      const saved: ReplyUpdate = await response.json();
+      setInbox((current) => current && ({
+        ...current, enquiries: current.enquiries.map((row) => row.id === id ? { ...row, ...saved } : row),
+      }));
+      setRefresh((value) => value + 1);
+      return true;
+    } catch {
+      setNotice('Could not save the reply update. Try again.');
+      return false;
+    } finally {
+      setSavingReply(false);
+    }
+  }
 
   async function signIn(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
@@ -112,6 +213,7 @@ export function AdminPage() {
       setScreen('sign-in');
       setStatus('');
       setIntent('');
+      setRepliedFilter('');
       setPage(1);
       setRefresh((value) => value + 1);
     } catch (error) {
@@ -128,7 +230,7 @@ export function AdminPage() {
           <p className="eyebrow"><span aria-hidden="true" /> Enquiry tracker</p>
           <h1>Staff inbox.</h1>
         </div>
-        {screen === 'inbox' && <button onClick={signOut} disabled={pending || !inbox}>Sign out</button>}
+        {screen === 'inbox' && <button onClick={signOut} disabled={pending || savingReply || !inbox}>Sign out</button>}
       </header>
       <div role="alert" className={notice ? 'feedback error' : undefined}>{notice}</div>
       {screen === 'loading' && <p role="status">Loading inbox...</p>}
@@ -151,7 +253,7 @@ export function AdminPage() {
       )}
       {screen === 'inbox' && (
         <section aria-label="Enquiries">
-          <fieldset className="admin-filters" disabled={pending}>
+          <fieldset className="admin-filters" disabled={pending || savingReply}>
             <div>
               <label htmlFor="ai-status">AI status</label>
               <select id="ai-status" value={status} onChange={(event) => {
@@ -161,6 +263,18 @@ export function AdminPage() {
               }}>
                 <option value="">All statuses</option>
                 {Object.entries(statuses).map(([value, label]) => <option key={value} value={value}>{label}</option>)}
+              </select>
+            </div>
+            <div>
+              <label htmlFor="replied-filter">Reply status</label>
+              <select id="replied-filter" value={repliedFilter} onChange={(event) => {
+                setInbox(null);
+                setRepliedFilter(event.target.value);
+                setPage(1);
+              }}>
+                <option value="">All reply statuses</option>
+                <option value="false">Not replied</option>
+                <option value="true">Replied</option>
               </select>
             </div>
             <div>
@@ -182,7 +296,7 @@ export function AdminPage() {
               <summary>
                 <strong>{row.name}</strong>
                 {' '}<time dateTime={row.created_at}>{dateFormat.format(new Date(row.created_at))}</time>
-                {' '}{statuses[row.ai_status]}{row.intent && ` / ${intents[row.intent]}`}
+                {' '}{statuses[row.ai_status]}{row.intent && ` / ${intents[row.intent]}`} / {row.replied ? 'Replied' : 'Not replied'}
                 <span className="admin-preview">{row.message.length > 80 ? `${row.message.slice(0, 77)}...` : row.message}</span>
               </summary>
               <div className="admin-enquiry-body">
@@ -192,14 +306,16 @@ export function AdminPage() {
                   <dt>Message</dt><dd>{row.message}</dd>
                   <dt>Suggested reply</dt><dd>{row.draft ?? (row.ai_status === 'pending' ? 'Waiting for a draft...' : 'Not available')}</dd>
                 </dl>
+                <ReplyActions enquiry={row} canEdit={inbox.canEditReply} saving={pending || savingReply}
+                  onUpdate={(update) => updateReply(row.id, update)} />
               </div>
             </details>
           ))}
           {inbox && inbox.pages > 1 && (
             <nav className="admin-pagination" aria-label="Enquiry pages">
-              <button disabled={pending || inbox.page <= 1} onClick={() => { setInbox(null); setPage(inbox.page - 1); }}>Previous</button>
+              <button disabled={pending || savingReply || inbox.page <= 1} onClick={() => { setInbox(null); setPage(inbox.page - 1); }}>Previous</button>
               <span>Page {inbox.page} of {inbox.pages}</span>
-              <button disabled={pending || inbox.page >= inbox.pages} onClick={() => { setInbox(null); setPage(inbox.page + 1); }}>Next</button>
+              <button disabled={pending || savingReply || inbox.page >= inbox.pages} onClick={() => { setInbox(null); setPage(inbox.page + 1); }}>Next</button>
             </nav>
           )}
         </section>

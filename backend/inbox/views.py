@@ -8,7 +8,7 @@ from django.db import DatabaseError, transaction
 from django.http import JsonResponse
 from django.middleware.csrf import get_token
 from django.views.decorators.cache import never_cache
-from django.views.decorators.http import require_GET, require_POST
+from django.views.decorators.http import require_GET, require_POST, require_http_methods
 
 from .forms import EnquiryForm
 from .models import Enquiry
@@ -82,6 +82,7 @@ def staff_enquiries(request):
     enquiries = Enquiry.objects.all()
     status = request.GET.get('status', '')
     intent = request.GET.get('intent', '')
+    replied = request.GET.get('replied', '')
     if status:
         if status not in Enquiry.Status.values:
             return JsonResponse({'error': 'Unknown AI status.'}, status=400)
@@ -90,11 +91,50 @@ def staff_enquiries(request):
         if intent not in Enquiry.Intent.values:
             return JsonResponse({'error': 'Unknown intent.'}, status=400)
         enquiries = enquiries.filter(intent=intent)
+    if replied:
+        if replied not in ('true', 'false'):
+            return JsonResponse({'error': 'Unknown reply status.'}, status=400)
+        enquiries = enquiries.filter(replied=replied == 'true')
 
     page = Paginator(enquiries.values(
-        'id', 'created_at', 'name', 'email', 'phone', 'message', 'ai_status', 'intent', 'draft',
+        'id', 'created_at', 'name', 'email', 'phone', 'message', 'ai_status', 'intent', 'draft', 'replied', 'verified_draft',
     ), 25).get_page(request.GET.get('page', 1))
-    return JsonResponse({'enquiries': list(page), 'page': page.number, 'pages': page.paginator.num_pages})
+    return JsonResponse({'enquiries': list(page), 'page': page.number, 'pages': page.paginator.num_pages,
+                         'canEditReply': request.user.has_perm('inbox.change_enquiry')})
+
+
+@never_cache
+@require_http_methods(['PATCH'])
+def staff_update_reply(request, enquiry_id):
+    if not request.user.is_authenticated:
+        return JsonResponse({'error': 'Sign in to update this reply.'}, status=401)
+    if not can_review(request.user) or not request.user.has_perm('inbox.change_enquiry'):
+        return JsonResponse({'error': 'You do not have permission to update this reply.'}, status=403)
+    if request.content_type != 'application/json':
+        return JsonResponse({'error': 'Expected JSON.'}, status=415)
+    try:
+        data = json.loads(request.body.decode('utf-8'))
+    except RequestDataTooBig:
+        return JsonResponse({'error': 'Request is too large.'}, status=413)
+    except (ValueError, RecursionError):
+        return JsonResponse({'error': 'Invalid JSON.'}, status=400)
+    if isinstance(data, dict) and data.keys() == {'replied'} and isinstance(data['replied'], bool):
+        update = {'replied': data['replied']}
+    elif isinstance(data, dict) and data.keys() == {'verified_draft'} and isinstance(data['verified_draft'], str):
+        draft = data['verified_draft'].strip()
+        if not 1 <= len(draft) <= Enquiry._meta.get_field('verified_draft').max_length or '\x00' in draft:
+            return JsonResponse({'error': 'Enter a valid draft of 1 to 2000 characters.'}, status=400)
+        try:
+            draft.encode('utf-8')
+        except UnicodeEncodeError:
+            return JsonResponse({'error': 'Enter valid draft text.'}, status=400)
+        update = {'verified_draft': draft}
+    else:
+        return JsonResponse({'error': 'Expected a boolean reply status or verified draft text.'}, status=400)
+
+    if not Enquiry.objects.filter(pk=enquiry_id).update(**update):
+        return JsonResponse({'error': 'Enquiry not found.'}, status=404)
+    return JsonResponse(update)
 
 
 @require_POST

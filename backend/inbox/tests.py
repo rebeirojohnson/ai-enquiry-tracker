@@ -268,6 +268,7 @@ class AdminApiTests(TestCase):
         self.client.force_login(reviewer)
         response = self.client.get(self.inbox_url)
         self.assertIn('no-store', response.headers['Cache-Control'])
+        self.assertFalse(response.json()['canEditReply'])
         rows = response.json()['enquiries']
         self.assertEqual([row['id'] for row in rows], [newer.pk, older.pk])
         self.assertEqual((rows[0]['phone'], rows[0]['message'], rows[0]['draft']), (newer.phone, 'Second', 'Thanks!'))
@@ -278,6 +279,55 @@ class AdminApiTests(TestCase):
         headers = self.csrf_headers()
         for method in (self.client.post, self.client.patch, self.client.delete):
             self.assertEqual(method(self.inbox_url, headers=headers).status_code, 405)
+
+    def test_reply_updates_require_staff_change_permission_and_csrf(self):
+        enquiry = Enquiry.objects.create(name='Taylor', email='a@example.com', message='Hello')
+        url = f'{self.inbox_url}{enquiry.pk}/reply/'
+        content_type = 'application/json'
+        headers = self.csrf_headers()
+        self.assertEqual(self.client.patch(url, {'replied': True}, content_type, headers=headers).status_code, 401)
+        reviewer = get_user_model().objects.create_user(**self.credentials, is_staff=True)
+        reviewer.user_permissions.add(self.permission)
+        self.client.force_login(reviewer)
+        headers = self.csrf_headers()
+        for update in ({'replied': True}, {'verified_draft': 'Thanks'}):
+            self.assertEqual(self.client.patch(url, update, content_type, headers=headers).status_code, 403)
+        reviewer.user_permissions.add(Permission.objects.get(content_type__app_label='inbox', codename='change_enquiry'))
+        self.assertEqual(self.client.patch(url, {'verified_draft': 'Thanks'}, content_type).status_code, 403)
+        enquiry.refresh_from_db()
+        self.assertFalse(enquiry.replied)
+        self.assertIsNone(enquiry.verified_draft)
+
+    def test_staff_can_verify_draft_and_toggle_reply_status_independently(self):
+        enquiry = Enquiry.objects.create(name='Taylor', email='a@example.com', message='Hello', draft='AI suggestion')
+        other = Enquiry.objects.create(name='Other', email='b@example.com', message='Second message')
+        url = f'{self.inbox_url}{enquiry.pk}/reply/'
+        reviewer = get_user_model().objects.create_user(**self.credentials, is_staff=True)
+        reviewer.user_permissions.add(Permission.objects.get(content_type__app_label='inbox', codename='change_enquiry'))
+        self.client.force_login(reviewer)
+        self.assertTrue(self.client.get(self.inbox_url).json()['canEditReply'])
+        headers = self.csrf_headers()
+
+        def save(update, target=url):
+            return self.client.patch(target, update, 'application/json', headers=headers)
+
+        for invalid in ({'replied': 'true'}, {'draft': 'AI suggestion'}, {'verified_draft': ' '},
+                        {'verified_draft': 'x' * 2001}, {'verified_draft': 'a\x00b'}):
+            self.assertEqual(save(invalid).status_code, 400)
+        self.assertEqual(save({'replied': True}, f'{self.inbox_url}{other.pk + 1}/reply/').status_code, 404)
+        self.assertEqual(save({'verified_draft': '  Edited reply  '}).json(), {'verified_draft': 'Edited reply'})
+        enquiry.refresh_from_db()
+        self.assertFalse(enquiry.replied)
+        self.assertEqual(enquiry.draft, 'AI suggestion')
+
+        self.assertEqual(save({'replied': True}).json(), {'replied': True})
+        replied = self.client.get(self.inbox_url, {'replied': 'true'}).json()['enquiries']
+        self.assertEqual([(row['id'], row['verified_draft']) for row in replied], [(enquiry.pk, 'Edited reply')])
+        not_replied = self.client.get(self.inbox_url, {'replied': 'false'}).json()['enquiries']
+        self.assertEqual([row['id'] for row in not_replied], [other.pk])
+        self.assertEqual(self.client.get(self.inbox_url, {'replied': 'unknown'}).status_code, 400)
+        self.assertEqual(save({'replied': False}).json(), {'replied': False})
+        self.assertEqual(self.client.get(self.inbox_url, {'replied': 'true'}).json()['enquiries'], [])
 
     def test_inbox_is_paginated(self):
         reviewer = get_user_model().objects.create_user(**self.credentials, is_staff=True)

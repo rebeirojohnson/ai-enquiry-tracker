@@ -9,4 +9,5 @@ urlpatterns = [
     path('api/admin/login/', views.staff_login),
     path('api/admin/logout/', views.staff_logout),
     path('api/admin/enquiries/', views.staff_enquiries),
+    path('api/admin/enquiries/<int:enquiry_id>/reply/', views.staff_update_reply),
 ]

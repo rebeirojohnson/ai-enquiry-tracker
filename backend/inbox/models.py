@@ -22,6 +22,8 @@ class Enquiry(models.Model):
     ai_status = models.CharField(max_length=7, choices=Status.choices, default=Status.PENDING)
     intent = models.CharField(max_length=9, choices=Intent.choices, null=True, blank=True)
     draft = models.TextField(max_length=700, null=True, blank=True)
+    replied = models.BooleanField(default=False)
+    verified_draft = models.TextField(max_length=2000, null=True, blank=True)
     ai_attempts = models.PositiveSmallIntegerField(default=0)
     ai_available_at = models.DateTimeField(db_default=Now())
 

@@ -58,6 +58,17 @@ button:disabled { cursor: wait; opacity: .7; }
 .admin-enquiry dl { margin: 0; }
 .admin-enquiry dt { font-weight: 680; }
 .admin-enquiry dd { margin: 0 0 .8rem; white-space: pre-wrap; }
+.admin-reply { padding-top: .65rem; border-top: 1px solid #aabbad; }
+.admin-reply-phone { max-width: 28rem; }
+.admin-reply-actions { display: flex; flex-wrap: wrap; gap: .5rem; }
+.admin-reply-draft { margin-bottom: .7rem; }
+.admin-reply-draft textarea { margin-bottom: .5rem; }
+.admin-reply-draft .admin-reply-actions { align-items: center; }
+.admin-replied-check { display: inline-flex; align-items: center; gap: .55rem; min-height: 44px; margin: .25rem 0 0; }
+.admin-replied-check input { width: 1.15rem; height: 1.15rem; margin: 0; accent-color: #16382f; }
+.admin-reply-actions a { display: inline-flex; align-items: center; min-height: 44px; padding: .5rem .85rem; border: 1px solid #789087; border-radius: 3px; color: inherit; font-weight: 680; }
+.admin-reply-actions a:hover { background: #e6efe3; }
+.admin-reply .hint { margin: .4rem 0; }
 .admin-pagination { display: flex; flex-wrap: wrap; align-items: center; gap: .75rem; margin-top: 1rem; }
 .admin-pagination button:disabled { cursor: default; }
 @media (max-width: 760px) {
