@@ -1,5 +1,7 @@
 import json
 import logging
+from datetime import date, datetime, time, timedelta, timezone
+from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 from django.contrib.auth import authenticate, login, logout
 from django.core.exceptions import RequestDataTooBig
@@ -83,6 +85,8 @@ def staff_enquiries(request):
     status = request.GET.get('status', '')
     intent = request.GET.get('intent', '')
     replied = request.GET.get('replied', '')
+    verified = request.GET.get('verified', '')
+    day = request.GET.get('date', '')
     if status:
         if status not in Enquiry.Status.values:
             return JsonResponse({'error': 'Unknown AI status.'}, status=400)
@@ -95,6 +99,24 @@ def staff_enquiries(request):
         if replied not in ('true', 'false'):
             return JsonResponse({'error': 'Unknown reply status.'}, status=400)
         enquiries = enquiries.filter(replied=replied == 'true')
+    if verified:
+        if verified not in ('true', 'false'):
+            return JsonResponse({'error': 'Unknown draft verification status.'}, status=400)
+        enquiries = enquiries.filter(verified_draft__isnull=verified == 'false')
+    if day:
+        try:
+            zone = ZoneInfo(request.GET.get('timezone', 'UTC'))
+            if day in ('today', 'yesterday'):
+                selected = datetime.now(zone).date() - timedelta(days=day == 'yesterday')
+            else:
+                selected = date.fromisoformat(day)
+                if selected.isoformat() != day:
+                    raise ValueError('Expected YYYY-MM-DD')
+            start = datetime.combine(selected, time.min, zone).astimezone(timezone.utc)
+            end = datetime.combine(selected + timedelta(days=1), time.min, zone).astimezone(timezone.utc)
+        except (ValueError, ZoneInfoNotFoundError, OverflowError):
+            return JsonResponse({'error': 'Invalid date or timezone.'}, status=400)
+        enquiries = enquiries.filter(created_at__gte=start, created_at__lt=end)
 
     page = Paginator(enquiries.values(
         'id', 'created_at', 'name', 'email', 'phone', 'message', 'ai_status', 'intent', 'draft', 'replied', 'verified_draft',

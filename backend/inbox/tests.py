@@ -1,5 +1,5 @@
 import json
-from datetime import timedelta
+from datetime import datetime, timedelta, timezone as utc_zone
 from types import SimpleNamespace
 from unittest.mock import patch
 
@@ -341,3 +341,48 @@ class AdminApiTests(TestCase):
         self.assertEqual((first['page'], first['pages'], len(first['enquiries'])), (1, 2, 25))
         self.assertEqual((second['page'], second['pages'], len(second['enquiries'])), (2, 2, 1))
         self.assertEqual(second['enquiries'][0]['name'], 'Enquiry 0')
+
+    def test_inbox_date_filters_use_viewer_timezone_and_local_day_boundaries(self):
+        reviewer = get_user_model().objects.create_user(**self.credentials, is_staff=True)
+        reviewer.user_permissions.add(self.permission)
+        self.client.force_login(reviewer)
+
+        def add_enquiry(hour, minute, day):
+            row = Enquiry.objects.create(name='Taylor', email='a@example.com', message='Hello')
+            Enquiry.objects.filter(pk=row.pk).update(created_at=datetime(2026, 3, day, hour, minute, tzinfo=utc_zone.utc))
+            return row.pk
+
+        previous = add_enquiry(4, 59, 8)
+        first = add_enquiry(5, 0, 8)
+        last = add_enquiry(3, 59, 9)
+        following = add_enquiry(4, 0, 9)
+        browser_zone = 'America/New_York'
+
+        def ids(day):
+            result = self.client.get(self.inbox_url, {'date': day, 'timezone': browser_zone})
+            self.assertEqual(result.status_code, 200)
+            return [row['id'] for row in result.json()['enquiries']]
+
+        self.assertEqual(ids('2026-03-08'), [last, first])
+        with patch('inbox.views.datetime', wraps=datetime) as clock:
+            clock.now.return_value = datetime(2026, 3, 9, 12, tzinfo=utc_zone.utc)
+            self.assertEqual(ids('today'), [following])
+            self.assertEqual(ids('yesterday'), [last, first])
+        self.assertEqual(ids('2026-03-07'), [previous])
+        for query in ({'date': '2026-02-30'}, {'date': '9999-12-31'}, {'date': 'today', 'timezone': 'Invalid/Zone'}):
+            self.assertEqual(self.client.get(self.inbox_url, query).status_code, 400)
+
+    def test_draft_verification_filter_is_independent_of_reply_status(self):
+        reviewer = get_user_model().objects.create_user(**self.credentials, is_staff=True)
+        reviewer.user_permissions.add(self.permission)
+        self.client.force_login(reviewer)
+        unverified = Enquiry.objects.create(name='Taylor', email='a@example.com', message='Hello', draft='AI draft')
+        verified = Enquiry.objects.create(name='Taylor', email='a@example.com', message='Hello', verified_draft='Hi')
+        replied = Enquiry.objects.create(name='Taylor', email='a@example.com', message='Hello', verified_draft='Hi', replied=True)
+
+        for filters, expected in [({'verified': 'true'}, [replied.pk, verified.pk]),
+                                  ({'verified': 'false'}, [unverified.pk]),
+                                  ({'verified': 'true', 'replied': 'true'}, [replied.pk])]:
+            result = self.client.get(self.inbox_url, filters)
+            self.assertEqual([row['id'] for row in result.json()['enquiries']], expected)
+        self.assertEqual(self.client.get(self.inbox_url, {'verified': 'unknown'}).status_code, 400)

@@ -1,8 +1,14 @@
-import { useEffect, useState, type FormEvent } from 'react';
+import { useEffect, useState, type FormEvent, type MouseEvent } from 'react';
 
 const statuses = { pending: 'Pending', ready: 'Ready', failed: 'Failed' };
 const intents = { pricing: 'Pricing', booking: 'Booking', complaint: 'Complaint', other: 'Other' };
 const dateFormat = new Intl.DateTimeFormat(undefined, { dateStyle: 'medium', timeStyle: 'short' });
+const statusIcons = {
+  check: 'm3 8 3 3 7-7',
+  clock: 'M8 4v4l2 1.5 M14 8a6 6 0 1 1-12 0 6 6 0 0 1 12 0Z',
+  warning: 'M8 5v3m0 2.5h.01 M14 8a6 6 0 1 1-12 0 6 6 0 0 1 12 0Z',
+  message: 'M2 3.5h12v8H6l-3 2v-2H2Z',
+};
 
 type Enquiry = {
   id: number;
@@ -19,6 +25,16 @@ type Enquiry = {
 };
 type Inbox = { enquiries: Enquiry[]; page: number; pages: number; canEditReply: boolean };
 type ReplyUpdate = { replied: boolean } | { verified_draft: string };
+
+function StatusBadge({ tone, icon, label }: { tone: string; icon: keyof typeof statusIcons; label: string }) {
+  return (
+    <span className={`admin-status admin-status--${tone}`}>
+      <svg aria-hidden="true" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.5"
+        strokeLinecap="round" strokeLinejoin="round"><path d={statusIcons[icon]} /></svg>
+      {label}
+    </span>
+  );
+}
 
 function whatsappNumber(phone: string) {
   const compact = phone.trim().replace(/[\s().-]/g, '');
@@ -43,6 +59,13 @@ function ReplyActions({ enquiry, canEdit, saving, onUpdate }: {
       + `?subject=${encodeURIComponent('Re: Your enquiry')}&body=${encodeURIComponent(reply.trim().replace(/\r\n|\r|\n/g, '\r\n'))}`
     : null;
 
+  function confirmRepeatReply(event: MouseEvent<HTMLAnchorElement>) {
+    if ((event.button === 0 || event.button === 1) && replied
+      && !window.confirm('This enquiry is already marked as replied. Do you want to reply again?')) {
+      event.preventDefault();
+    }
+  }
+
   return (
     <div className="admin-reply">
       {canEdit ? (
@@ -53,7 +76,7 @@ function ReplyActions({ enquiry, canEdit, saving, onUpdate }: {
           <div className="admin-reply-actions">
             <button type="button" disabled={saving || !reply.trim() || verified} onClick={async () => {
               if (await onUpdate({ verified_draft: reply.trim() })) setEditedDraft(undefined);
-            }}>Verify draft</button>
+            }}>{verified ? 'Verified' : verified_draft ? 'Update text and verify' : 'Verify draft'}</button>
             <span className="hint">{verified ? 'Draft verified.' : 'Review and verify this text to unlock reply actions.'}</span>
           </div>
         </div>
@@ -72,10 +95,12 @@ function ReplyActions({ enquiry, canEdit, saving, onUpdate }: {
         </div>
       )}
       <div className="admin-reply-actions">
-        {emailLink && <a href={emailLink}>Reply by email</a>}
+        {emailLink && <a href={emailLink} onClick={confirmRepeatReply} onAuxClick={confirmRepeatReply}>Reply by email</a>}
         {verified && number && (
           <a href={`https://wa.me/${number}?text=${encodeURIComponent(reply.trim())}`}
-            target="_blank" rel="noopener noreferrer">Reply on WhatsApp (new tab)</a>
+            target="_blank" rel="noopener noreferrer" onClick={confirmRepeatReply} onAuxClick={confirmRepeatReply}>
+            Reply on WhatsApp (new tab)
+          </a>
         )}
       </div>
       {verified && (emailLink || number) && <p className="hint">Send your reply in your email app or WhatsApp, then mark it as replied here.</p>}
@@ -108,6 +133,8 @@ export function AdminPage() {
   const [status, setStatus] = useState('');
   const [intent, setIntent] = useState('');
   const [repliedFilter, setRepliedFilter] = useState('');
+  const [verifiedFilter, setVerifiedFilter] = useState('');
+  const [dateFilter, setDateFilter] = useState('');
   const [page, setPage] = useState(1);
   const [refresh, setRefresh] = useState(0);
   const [pending, setPending] = useState(false);
@@ -117,7 +144,10 @@ export function AdminPage() {
   useEffect(() => {
     const controller = new AbortController();
     let poll: number | undefined;
-    const query = new URLSearchParams({ status, intent, replied: repliedFilter, page: String(page) });
+    const query = new URLSearchParams({
+      status, intent, replied: repliedFilter, verified: verifiedFilter, date: dateFilter, page: String(page),
+    });
+    if (dateFilter) query.set('timezone', dateFormat.resolvedOptions().timeZone);
     function scheduleRefresh() {
       poll = window.setTimeout(() => {
         if (document.hidden) scheduleRefresh();
@@ -156,7 +186,14 @@ export function AdminPage() {
       controller.abort();
       window.clearTimeout(poll);
     };
-  }, [status, intent, repliedFilter, page, refresh]);
+  }, [status, intent, repliedFilter, verifiedFilter, dateFilter, page, refresh]);
+
+  function selectDate(value: string) {
+    if (value === dateFilter) return;
+    setInbox(null);
+    setDateFilter(value);
+    setPage(1);
+  }
 
   async function updateReply(id: number, update: ReplyUpdate) {
     if (savingReply || !inbox?.canEditReply) return false;
@@ -214,6 +251,8 @@ export function AdminPage() {
       setStatus('');
       setIntent('');
       setRepliedFilter('');
+      setVerifiedFilter('');
+      setDateFilter('');
       setPage(1);
       setRefresh((value) => value + 1);
     } catch (error) {
@@ -278,6 +317,18 @@ export function AdminPage() {
               </select>
             </div>
             <div>
+              <label htmlFor="verified-filter">Draft verification</label>
+              <select id="verified-filter" value={verifiedFilter} onChange={(event) => {
+                setInbox(null);
+                setVerifiedFilter(event.target.value);
+                setPage(1);
+              }}>
+                <option value="">All drafts</option>
+                <option value="true">Verified</option>
+                <option value="false">Not verified</option>
+              </select>
+            </div>
+            <div>
               <label htmlFor="intent">Intent</label>
               <select id="intent" value={intent} onChange={(event) => {
                 setInbox(null);
@@ -288,16 +339,43 @@ export function AdminPage() {
                 {Object.entries(intents).map(([value, label]) => <option key={value} value={value}>{label}</option>)}
               </select>
             </div>
+            <div className="admin-date-filter">
+              <div role="group" aria-label="Quick date filters" className="admin-date-presets">
+                {[['', 'All dates'], ['today', 'Today'], ['yesterday', 'Yesterday']].map(([value, label]) => (
+                  <button key={value} type="button" aria-pressed={dateFilter === value} onClick={() => selectDate(value)}>
+                    {label}
+                  </button>
+                ))}
+              </div>
+              <div>
+                <label htmlFor="enquiry-date">Choose a date</label>
+                <input id="enquiry-date" type="date" min="0001-01-02" max="9999-12-30"
+                  value={dateFilter === 'today' || dateFilter === 'yesterday' ? '' : dateFilter}
+                  onChange={(event) => { if (event.target.validity.valid) selectDate(event.target.value); }} />
+              </div>
+            </div>
           </fieldset>
           {!inbox && <p role="status">Loading enquiries...</p>}
           {inbox?.enquiries.length === 0 && <p role="status">No enquiries match these filters.</p>}
           {inbox && inbox.enquiries.map((row) => (
             <details className="admin-enquiry" key={row.id}>
               <summary>
-                <strong>{row.name}</strong>
-                {' '}<time dateTime={row.created_at}>{dateFormat.format(new Date(row.created_at))}</time>
-                {' '}{statuses[row.ai_status]}{row.intent && ` / ${intents[row.intent]}`} / {row.replied ? 'Replied' : 'Not replied'}
-                <span className="admin-preview">{row.message.length > 80 ? `${row.message.slice(0, 77)}...` : row.message}</span>
+                <span className="admin-enquiry-summary">
+                  <span>
+                    <strong>{row.name}</strong>
+                    {' '}<time dateTime={row.created_at}>{dateFormat.format(new Date(row.created_at))}</time>
+                    {row.intent && <span className="admin-intent">{intents[row.intent]}</span>}
+                    <span className="admin-preview">{row.message.length > 80 ? `${row.message.slice(0, 77)}...` : row.message}</span>
+                  </span>
+                  <span className="admin-statuses">
+                    {row.replied ? <StatusBadge tone="success" icon="check" label="Replied" />
+                      : <StatusBadge tone="neutral" icon="message" label="Not replied" />}
+                    {row.verified_draft && <StatusBadge tone="verified" icon="check" label="Draft verified" />}
+                    <StatusBadge tone={row.ai_status === 'failed' ? 'error' : row.ai_status === 'pending' ? 'pending' : 'neutral'}
+                      icon={row.ai_status === 'failed' ? 'warning' : row.ai_status === 'pending' ? 'clock' : 'check'}
+                      label={`AI ${statuses[row.ai_status].toLowerCase()}`} />
+                  </span>
+                </span>
               </summary>
               <div className="admin-enquiry-body">
                 <dl>
