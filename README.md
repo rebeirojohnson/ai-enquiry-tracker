@@ -21,7 +21,7 @@ Open [the enquiry form](http://127.0.0.1:7776/) or [the staff inbox](http://127.
 - Nginx serves React/TypeScript and proxies `/api/` to Django. Django validates submissions and protects the inbox API with sessions and server-side permissions. Reviewers have read-only access; staff with `inbox.change_enquiry` can verify drafts and update reply status.
 - PostgreSQL stores contacts, messages, timestamps, AI status, intent, and drafts in `Enquiry`. `AICallLog` records each new OpenAI attempt, including model, timing, usage, and input/output text. The logs are not exposed through the API.
 - Django returns a receipt after committing the enquiry. A separate worker polls PostgreSQL, sends only the message to OpenAI, and retries temporary failures up to twice. Using PostgreSQL as the queue avoids a separate broker, at the cost of polling latency. Provider failure never removes the enquiry.
-- With more time: add worker monitoring, stronger spam controls, and a retention policy for enquiries and AI logs.
+- With more time: integrate WhatsApp, SMS, and email APIs so staff can review and send replies directly from the inbox. Use retrieval-augmented generation (RAG) to ground drafts in approved FAQs, pricing, and policies instead of relying on the model alone. Add worker monitoring, stronger spam controls, and a retention policy for enquiries and AI logs.
 
 ## Verification and Submission
 
